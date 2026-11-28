@@ -17,17 +17,14 @@ Demon Armor](docs/before-after.png)
 - Replacement spells count: Demon Skin to Demon Armor, Lesser Heal to Heal
 - Your pet's bar and autocast move up too
 - Drag a low rank onto a button and it stays there (Life Tap rank 1)
+- Spells bound to mouse clicks on party and raid frames (Click Casting) get the new rank too
+- Controller bars (Gamepad UI) are covered as well as the normal ones
+- `/autorank list`: every button still on a lower rank, each with an Upgrade button
 
 ![Chat after learning new ranks: Shadow Bolt rank 3 to rank 4, Life Tap rank 1 kept on its
 button, Demon Skin to Demon Armor, Healthstone to the one in your bags](docs/chat.png)
 
 Settings: Esc > Options > AddOns > MeioAutoRank, or `/autorank`. `/autorank help` lists the commands.
-
-## Coming soon
-
-- A list of every button still on a lower rank, each with an Upgrade button (`/autorank list`)
-- Spells you bind to mouse clicks on party and raid frames (Click Casting) get the new
-  rank too
 
 ## Install
 

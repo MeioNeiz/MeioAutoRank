@@ -6,6 +6,7 @@
 --
 -- Keeping a low rank: drag that rank from the spellbook onto the button. A rank you place
 -- yourself is pinned to that button and never upgraded (until something else goes there).
+-- /autorank list shows every button and Click Casting spell still below your top rank.
 -- /autorank help lists the commands; Esc > Options > AddOns > MeioAutoRank has the settings.
 local _, ns = ...
 
@@ -157,6 +158,51 @@ local function KnownSpells()
     return best, lines
 end
 
+-- Action slots: the 180 of the keyboard bars, plus a controller's bars where the client has
+-- them (modern clients keep those in their own block of slots past 180). Read once, after
+-- login: the walk is ~200 cheap calls.
+local slotRanges
+local function SlotRanges()
+    if slotRanges then return slotRanges end
+    slotRanges = { { 1, 180 } }
+    local ok, first, last = pcall(function()
+        local gp = C_GamepadUI
+        local a = gp.GetFirstGamepadActionStorageSlotIndex()
+        local b = a - 1
+        local valid = gp.IsValidGamepadActionStorageSlotIndex
+        while b < a + 500 and valid(b + 1) do b = b + 1 end
+        return a, b
+    end)
+    if ok and type(first) == "number" and type(last) == "number" and last >= first then
+        if first <= 181 then
+            slotRanges[1][2] = math.max(180, last)
+        else
+            slotRanges[2] = { first, last }
+        end
+    end
+    return slotRanges
+end
+local function EachSlot()
+    local r, i = SlotRanges(), 1
+    local s = r[1][1] - 1
+    return function()
+        s = s + 1
+        if s > r[i][2] then
+            i = i + 1
+            if not r[i] then return nil end
+            s = r[i][1]
+        end
+        return s
+    end
+end
+local function ValidSlot(slot)
+    if type(slot) ~= "number" or slot % 1 ~= 0 then return false end
+    for _, r in ipairs(SlotRanges()) do
+        if slot >= r[1] and slot <= r[2] then return true end
+    end
+    return false
+end
+
 local busy = false
 -- slot -> spell/item ID we put there ourselves (so its slot-changed event isn't a pin)
 local placed = {}
@@ -166,7 +212,7 @@ local placed = {}
 -- combat to end; the check here keeps any new caller from writing a bar in combat.
 local function CursorBusy() return GetCursorInfo() ~= nil end
 local function Place(slot, pickup, id)
-    if type(slot) ~= "number" or slot < 1 or slot > 180 or slot % 1 ~= 0 then return false end
+    if not ValidSlot(slot) then return false end
     if InCombatLockdown() or CursorBusy() then return false end
     busy = true
     pickup(id)
@@ -294,7 +340,7 @@ local function Conjured()
     if CursorBusy() then C_Timer.After(1, Conjured); return end
     conjuredPending = false
     local best, onBar, slots = {}, {}, {}
-    for slot = 1, 180 do
+    for slot in EachSlot() do
         local kind, id = GetActionInfo(slot)
         local fam = kind == "item" and not IsSecret(id) and FAMILY_OF[id]
         if fam and FamilyOn(fam) then
@@ -317,6 +363,126 @@ end
 -- previous top rank. A lower rank you chose (e.g. Life Tap rank 1) is never touched, even
 -- when its pin was missed. tops = name -> highest rank already seen (per character).
 local tops = {}
+local function Due(top, key, eff, full)
+    if not top or top.eff <= eff then return false end
+    local prev = tops[key] or top.eff
+    return full or (top.eff > prev and eff >= prev)
+end
+
+-- Click Casting keeps the rank a spell was bound at when you train a new one (Blizzard
+-- bug), so its spell bindings follow the button rule. It has no pins: a binding below your
+-- previous top rank is taken as chosen (a downranked heal) and left alone.
+
+-- Bars as Edit Mode numbers them, by block of 12 slots
+local BARS = { "Bar 1", "Bar 1 page 2", "Bar 4", "Bar 5", "Bar 3", "Bar 2", "Form bar 1",
+    "Form bar 2", "Form bar 3", "Form bar 4", nil, nil, "Bar 6", "Bar 7", "Bar 8" }
+local MOUSE = { LeftButton = "left click", RightButton = "right click",
+    MiddleButton = "middle click" }
+-- This build has it as a global; C_ClickBindings' copy lives in Blizzard_Deprecated only.
+-- It gives key names ("SHIFT", "ALT-SHIFT"): "Shift", "Alt-Shift" in the list.
+local function ModifierText(mods)
+    local fn = _G.GetStringFromModifiers
+        or (C_ClickBindings and C_ClickBindings.GetStringFromModifiers)
+    if not fn or not mods or mods == 0 then return "" end
+    local ok, str = pcall(fn, mods)
+    if not ok or type(str) ~= "string" or str == "" or IsSecret(str) then return "" end
+    return (str:lower():gsub("%f[%a]%a", string.upper)) .. " "
+end
+local function Where(e)
+    if e.binding then
+        local b = e.binding
+        local mods = ModifierText(b.modifiers)
+        local button = MOUSE[b.button] or tostring(b.button or "?"):gsub("^Button", "button ")
+        return "Click Casting, " .. mods .. button
+    end
+    local bar = e.slot <= 180 and BARS[math.ceil(e.slot / 12)]
+    if not bar then
+        return (e.slot > 180 and "Controller slot " or "Slot ") .. e.slot
+    end
+    return ("%s button %d"):format(bar, (e.slot - 1) % 12 + 1)
+end
+local function Change(e)
+    local top = e.top
+    if top.name == e.name then
+        return ("%s: rank %d -> rank %d"):format(e.name, e.rank, top.rank)
+    end
+    return ("%s -> %s"):format(Describe(e.name, e.rank), Describe(top.name, top.rank))
+end
+
+-- Every bar button and Click Casting spell holding less than the best you know of its line.
+-- kept says why it isn't moved: "pinned", "low" (below your previous top rank, so chosen);
+-- nil when it would be.
+local function Outdated(full)
+    local _, lines = KnownSpells()
+    local out = {}
+    local function Add(e, id)
+        local key, eff, name, rank = BarLine(id)
+        local top = key and lines[key]
+        if not top or top.eff <= eff or top.id == id then return end
+        e.id, e.key, e.name, e.rank, e.top = id, key, name, rank, top
+        if not Due(top, key, eff, full) then e.kept = e.kept or "low" end
+        out[#out + 1] = e
+        return e
+    end
+    for slot in EachSlot() do
+        local kind, id = GetActionInfo(slot)
+        if kind == "spell" and type(id) == "number" and not IsSecret(id) then
+            Add({ slot = slot, kept = pins[slot] == id and "pinned" or nil }, id)
+        end
+    end
+    local cb = C_ClickBindings
+    if not (cb and cb.GetProfileInfo and cb.SetProfileByInfo) then return out end
+    local ok, profile = pcall(cb.GetProfileInfo)
+    if not ok or type(profile) ~= "table" then return out end
+    local types = Enum and Enum.ClickBindingType
+    local SPELL = types and types.Spell or 1
+    for i, b in ipairs(profile) do
+        local id = type(b) == "table" and b.type == SPELL and b.actionID
+        if type(id) == "number" and not IsSecret(id) then
+            local e = { binding = b, index = i, profile = profile }
+            -- a pet spell can't be bound for the player
+            if Add(e, id) and e.top.bank == PET_BANK then out[#out] = nil end
+        end
+    end
+    return out
+end
+
+-- Writes each entry's top rank (done = written); Click Casting bindings in one profile save.
+-- Returns how many changed.
+local function Apply(list)
+    local n, clicks, profile = 0, {}, nil
+    for _, e in ipairs(list) do
+        if e.slot then
+            if PlaceKnown(e.slot, e.top) then
+                n, e.done = n + 1, true
+                local line = Change(e) .. (" (slot %d)"):format(e.slot)
+                if e.top.name ~= e.name then
+                    line = line .. Muted(" - to keep " .. e.name
+                        .. ", drag it back from the spellbook")
+                end
+                Print(line)
+            end
+        else
+            e.binding.actionID = e.top.id
+            clicks[#clicks + 1] = e
+            profile = e.profile
+        end
+    end
+    if not profile then return n end
+    -- a refused save (restricted call) can return without an error: read it back
+    local saved = pcall(C_ClickBindings.SetProfileByInfo, profile)
+    local ok, now = pcall(C_ClickBindings.GetProfileInfo)
+    for _, e in ipairs(clicks) do
+        local b = saved and ok and type(now) == "table" and now[e.index]
+        if type(b) == "table" and b.actionID == e.top.id then
+            n, e.done = n + 1, true
+            Print(Change(e))
+        end
+    end
+    return n
+end
+
+local function Plural(n, one, many) return ("%d %s"):format(n, n == 1 and one or many) end
 local pending, pendingFull = false, false
 local function Upgrade(full)
     if not IsOn() then return end
@@ -338,34 +504,22 @@ local function Upgrade(full)
         end
         MeioAutoRankCharDB.chainsSeeded = true
     end
-    local n = 0
-    for slot = 1, 180 do
-        local kind, id = GetActionInfo(slot)
-        if kind == "spell" and type(id) == "number" and not IsSecret(id) then
-            local key, eff, name, rank = BarLine(id)
-            local top = key and lines[key]
-            local prev = top and (tops[key] or top.eff)
-            local due = top and top.eff > eff
-                and (full or (top.eff > prev and eff >= prev))
-            if due and top.id ~= id and pins[slot] ~= id and PlaceKnown(slot, top) then
-                n = n + 1
-                if top.name == name then
-                    Print(("%s: rank %d -> rank %d (slot %d)")
-                        :format(name, rank, top.rank, slot))
-                else
-                    Print(("%s -> %s (slot %d)"):format(Describe(name, rank),
-                        Describe(top.name, top.rank), slot) .. Muted(" - to keep "
-                        .. name .. ", drag it back from the spellbook"))
-                end
-            end
-        end
+    local due, held = {}, {}
+    for _, e in ipairs(Outdated(full)) do
+        if not e.kept then due[#due + 1] = e end
+    end
+    local n = Apply(due)
+    -- not written (refused, cursor busy): its top stays, so it is tried again next time
+    -- instead of counting as a low rank you chose
+    for _, e in ipairs(due) do
+        if not e.done then held[e.key] = true end
     end
     n = n + UpgradePetBar(known)
     -- a chain's first spell can be unranked (Felsteed, Bear Form): its 0 is still a top, or
     -- learning the next spell in the chain wouldn't count as new
     local chains = Chains()
     for key, v in pairs(lines) do
-        if (v.eff > 0 or chains[v.name]) and v.eff > (tops[key] or -1) then
+        if not held[key] and (v.eff > 0 or chains[v.name]) and v.eff > (tops[key] or -1) then
             tops[key] = v.eff
         end
     end
@@ -373,6 +527,7 @@ local function Upgrade(full)
         Print("every ranked spell on your bars is already the highest rank you know"
             .. " (pinned ones left alone).")
     end
+    if ns.RefreshList then ns.RefreshList() end
 end
 
 -- "/cast X" (optionally with #showtooltip), nothing else
@@ -415,13 +570,41 @@ local function NotInCombat()
     Print("bars can't be changed in combat; try again after.")
 end
 
+-- From the list window: never in combat, and the bars are read again so a row that went
+-- stale since the window drew can't write. A pinned row upgraded by hand is unpinned.
+local function UpgradeRows(want)
+    if not NotInCombat() then return 0 end
+    if CursorBusy() then
+        Print("put down what's on your cursor first.")
+        return 0
+    end
+    local list = {}
+    for _, e in ipairs(Outdated(false)) do
+        if want(e) then list[#list + 1] = e end
+    end
+    for _, e in ipairs(list) do
+        if e.kept == "pinned" then pins[e.slot] = nil end
+    end
+    local n = Apply(list)
+    for _, e in ipairs(list) do
+        if e.kept == "pinned" and select(2, GetActionInfo(e.slot)) == e.id then
+            pins[e.slot] = e.id
+        end
+    end
+    if ns.RefreshList then ns.RefreshList() end
+    return n
+end
+local function SameRow(a, b)
+    return a.id == b.id and a.slot == b.slot and a.index == b.index
+end
+
 local function Unmacro(apply)
     if not NotInCombat() then return end
     local known = KnownSpells()
     local lower = {}
     for name, v in pairs(known) do lower[name:lower()] = { name = name, top = v } end
     local n = 0
-    for slot = 1, 180 do
+    for slot in EachSlot() do
         local idx = MacroIndexAt(slot)
         if idx then
             local mname, _, body = GetMacroInfo(idx)
@@ -580,7 +763,11 @@ local function Debug()
     local n = 0
     for _ in pairs(KnownSpells()) do n = n + 1 end
     Print(("spellbook: %d known spells"):format(n))
-    for slot = 1, 180 do
+    local ranges = {}
+    for _, r in ipairs(SlotRanges()) do ranges[#ranges + 1] = r[1] .. "-" .. r[2] end
+    Print("action slots read: " .. table.concat(ranges, ", ")
+        .. (C_GamepadUI and "" or Muted(" (no controller bars on this client)")))
+    for slot in EachSlot() do
         local kind, id, sub = GetActionInfo(slot)
         if kind == "macro" then
             local idx = MacroIndexAt(slot)
@@ -618,26 +805,27 @@ local function Help()
     local function Line(cmd, what)
         DEFAULT_CHAT_FRAME:AddMessage("  " .. Cmd(cmd) .. " - " .. what)
     end
+    local function Section(name) DEFAULT_CHAT_FRAME:AddMessage(Muted(name)) end
+    local function Now(on) return " (now " .. OnOff(on) .. ")" end
     Print("keeps the top rank of your spells, and the best conjured items, on your bars")
+    Section("Spell ranks")
     Line("/autorank", "open the settings")
     Line("/autorank status", "what it's doing now")
-    Line("/autorank on||off", "everything below; off leaves your bars alone (now "
-        .. OnOff(IsOn()) .. ")")
+    Line("/autorank on||off", "everything below; off leaves your bars alone" .. Now(IsOn()))
+    Line("/autorank list", "show buttons below your top rank, with Upgrade buttons")
     Line("/autorank all", "raise every unpinned button to the top rank now")
     Line("/autorank pins", "list buttons kept at a low rank on purpose")
     Line("/autorank unpin [slot]", "let a pinned button (or all of them) upgrade again")
-    local keys, off = {}, {}
+    Section("Conjured items: a button holding one gets the best in your bags")
     for _, fam in ipairs(FAMILIES) do
-        keys[#keys + 1] = fam.key
-        if not FamilyOn(fam) then off[#off + 1] = fam.key end
+        Line("/autorank " .. fam.key .. " on||off", fam.name .. Now(FamilyOn(fam)))
     end
-    Line("/autorank <item> on||off", "a button holding that conjured item gets your best"
-        .. " one: " .. table.concat(keys, ", ") .. " (now " .. (#off == 0 and OnOff(true)
-        .. " for all" or OnOff(false) .. ": " .. table.concat(off, ", ")) .. ")")
     Line("/autorank stones on||off", "the four warlock stones at once")
+    Section("Other")
     Line("/autorank unmacro [apply]", "list, then swap, bar macros that are just"
         .. " \"/cast Spell\" for the spell (the macros are kept)")
-    Line("/autorank debug", "print the spellbook size and every bar macro")
+    Line("/autorank reset", "put the list window back in the middle")
+    Line("/autorank debug", "print the spellbook size, slots read and every bar macro")
     DEFAULT_CHAT_FRAME:AddMessage("  Settings: Esc > Options > AddOns > MeioAutoRank ("
         .. Cmd("/autorank settings") .. ")")
 end
@@ -659,6 +847,14 @@ end
 ns.db = function() return db end
 ns.FAMILIES = FAMILIES
 ns.Print, ns.OnOff = Print, OnOff
+ns.Outdated = function() return Outdated(false) end
+ns.Where, ns.Change, ns.Plural = Where, Change, Plural
+ns.UpgradeOne = function(row)
+    return UpgradeRows(function(e) return SameRow(e, row) end)
+end
+ns.UpgradeAll = function()
+    return UpgradeRows(function(e) return e.kept ~= "pinned" end)
+end
 ns.SetOn, ns.SetConjured, ns.UnpinAll, ns.PinCount = SetOn, SetConjured, UnpinAll, PinCount
 ns.Help = Help
 ns.OldLoaded = OldLoaded
@@ -698,6 +894,11 @@ SlashCmdList.MEIOAUTORANK = function(msg)
         Print((fam and fam.name .. " swap " or "Healthstone, Soulstone, Spellstone and"
             .. " Firestone swap ") .. OnOff(rest == "on"))
         SetConjured(fam and { fam.key } or STONES, rest == "on")
+    elseif msg == "list" then
+        if ns.ToggleList then ns.ToggleList() end
+    elseif msg == "reset" then
+        if ns.ResetList then ns.ResetList() end
+        Print("list window put back in the middle.")
     elseif msg == "pins" then
         PrintPins()
     elseif word == "unpin" then

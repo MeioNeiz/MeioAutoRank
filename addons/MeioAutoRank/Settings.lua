@@ -49,9 +49,12 @@ local function Register()
         end)
     end
 
-    Header(layout, "Pinned buttons", "Drag a low rank from the spellbook onto a button "
-        .. "to keep it there. /autorank pins lists them.")
+    Header(layout, "Lower ranks", "Drag a low rank from the spellbook onto a button "
+        .. "to keep it there (pinned). /autorank pins lists them.")
     if layout and CreateSettingsButtonInitializer then
+        layout:AddInitializer(CreateSettingsButtonInitializer("Old ranks",
+            "Show list", ns.ShowList, "Every button and Click Casting spell below the top "
+            .. "rank you know, with Upgrade buttons. /autorank list", true))
         local function Unpin()
             local n = ns.PinCount()
             ns.Print(("%d pin%s removed."):format(n, n == 1 and "" or "s"))

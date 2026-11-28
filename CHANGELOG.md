@@ -1,5 +1,14 @@
 # MeioAutoRank
 
+## 1.2.0
+
+- Click Casting: spells bound to mouse clicks on party and raid frames move up to the new
+  rank too
+- Controller (Gamepad UI) bars move up like the normal ones
+- `/autorank list`: every button still on a lower rank, with Upgrade per row and Upgrade all
+  (pinned buttons left alone)
+- `/autorank help` lists every command
+
 ## 1.1.1
 
 - Fixed: Felsteed to Dreadsteed, Warhorse to Charger and Bear Form to Dire Bear Form never
