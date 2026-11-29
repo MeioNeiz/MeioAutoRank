@@ -3,7 +3,8 @@
 Forever leaves rank 1 on your bars when you learn rank 2. Meio Auto Rank swaps the new
 rank in for you, and keeps the low ranks you put there on purpose.
 
-For WoW Forever.
+For WoW Forever. Does one job: puts new ranks on your bars. Replaces Auto Spell Ranks and
+OneForAll's rank popup.
 
 ![Before: a warlock learns Shadow Bolt rank 4 and Demon Armor but the bar still holds Shadow
 Bolt rank 3 and Demon Skin; with Meio Auto Rank, the same buttons are Shadow Bolt rank 4 and
@@ -24,7 +25,8 @@ Demon Armor](docs/before-after.png)
 ![Chat after learning new ranks: Shadow Bolt rank 3 to rank 4, Life Tap rank 1 kept on its
 button, Demon Skin to Demon Armor, Healthstone to the one in your bags](docs/chat.png)
 
-Settings: Esc > Options > AddOns > MeioAutoRank, or `/autorank`. `/autorank help` lists the commands.
+Settings: Esc > Options > AddOns > MeioAutoRank, or `/autorank`. `/autorank help` lists the
+commands. New extras start off.
 
 ## Install
 
